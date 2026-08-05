@@ -17,4 +17,5 @@ regex = "1"
 dirs = "6"
 
 [features]
+default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]

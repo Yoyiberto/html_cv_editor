@@ -6,11 +6,14 @@ Editor de escritorio para proyectos HTML/CSS. Sustituye el servidor Python y con
 
 Instala el CLI si no está disponible: `cargo install tauri-cli --version '^2'`.
 
-Desde esta carpeta:
+Desde esta carpeta, para usar la aplicación sin ningún servidor local:
 
 ```powershell
-cargo tauri dev
+cargo build --release
+.\target\release\html-cv-editor.exe
 ```
+
+`cargo tauri dev` requiere un servidor frontend en `http://localhost:1420`; el ejecutable de producción no tiene esa dependencia porque incluye el frontend dentro del binario.
 
 ## Build
 
