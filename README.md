@@ -10,7 +10,7 @@ Desde esta carpeta, para usar la aplicación sin ningún servidor local:
 
 ```powershell
 cargo build --release
-.\target\release\html-cv-editor.exe
+C:\rust-target\tauri\release\html-cv-editor.exe
 ```
 
 `cargo tauri dev` requiere un servidor frontend en `http://localhost:1420`; el ejecutable de producción no tiene esa dependencia porque incluye el frontend dentro del binario.
@@ -21,4 +21,4 @@ cargo build --release
 cargo tauri build
 ```
 
-El binario directo queda en `target/release/html-cv-editor.exe`. El instalador generado por `cargo tauri build` queda en `target/release/bundle`.
+El binario directo queda en `C:/rust-target/tauri/release/html-cv-editor.exe` (target compartido con los otros proyectos Tauri, ver `.cargo/config.toml`). El instalador generado por `cargo tauri build` queda en `C:/rust-target/tauri/release/bundle`.

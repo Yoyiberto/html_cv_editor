@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use base64::{engine::general_purpose, Engine};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -326,19 +327,151 @@ fn read_file(name: String, state: State<AppState>) -> Result<String, String> {
 fn write_file(name: String, content: String, state: State<AppState>) -> Result<(), String> {
     fs::write(safe(&root(&state)?, &name)?, content).map_err(|e| e.to_string())
 }
+fn mime_for(ext: &str) -> &str {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "eot" => "application/vnd.ms-fontobject",
+        _ => "application/octet-stream",
+    }
+}
+
+fn relative_path(value: &str) -> &str {
+    value.split(['?', '#']).next().unwrap_or(value).trim()
+}
+
+fn read_asset(root: &Path, base: &Path, rel: &str) -> Option<Vec<u8>> {
+    let cleaned = relative_path(rel).replace('\\', "/");
+    let p = base.join(&cleaned);
+    let canon = p.canonicalize().ok()?;
+    if !canon.starts_with(root) {
+        return None;
+    }
+    fs::read(&canon).ok()
+}
+
+fn data_uri(root: &Path, base: &Path, rel: &str) -> String {
+    match read_asset(root, base, rel) {
+        Some(bytes) => {
+            let ext = Path::new(relative_path(rel))
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("");
+            let mime = mime_for(ext);
+            let b64 = general_purpose::STANDARD.encode(&bytes);
+            format!("data:{};base64,{}", mime, b64)
+        }
+        None => rel.to_string(),
+    }
+}
+
+fn is_external(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("http://")
+        || u.starts_with("https://")
+        || u.starts_with("data:")
+        || u.starts_with("file://")
+        || u.starts_with('#')
+        || u.starts_with("//")
+}
+
+fn inline_css_urls(css: &str, root: &Path, css_dir: &Path) -> String {
+    let re = Regex::new(r#"url\((['"]?)([^)'"]+)\1\)"#).unwrap();
+    re.replace_all(css, |caps: &regex::Captures| {
+        let q = caps.get(1).map(|x| x.as_str()).unwrap_or("");
+        let url = caps[2].trim();
+        if is_external(url) {
+            format!("url({}{})", q, url)
+        } else {
+            let rel = url.trim_start_matches("./");
+            format!("url({}{})", q, data_uri(root, css_dir, rel))
+        }
+    })
+    .to_string()
+}
+
+fn inline_assets(html: &str, root: &Path, html_dir: &Path) -> String {
+    let link_re = Regex::new(r#"(?is)<link\b[^>]*>"#).unwrap();
+    let href_re = Regex::new(r#"(?i)href\s*=\s*["']([^"']+)["']"#).unwrap();
+    let rel_re = Regex::new(r#"(?i)\brel\s*=\s*["']([^"']+)["']"#).unwrap();
+
+    let html = link_re
+        .replace_all(html, |caps: &regex::Captures| {
+            let tag = &caps[0];
+            let is_css = rel_re
+                .captures(tag)
+                .map(|c| {
+                    c[1].split_whitespace()
+                        .any(|x| x.eq_ignore_ascii_case("stylesheet"))
+                })
+                .unwrap_or(false);
+            if !is_css {
+                return tag.to_string();
+            }
+            let href = match href_re.captures(tag) {
+                Some(c) => c[1].trim().to_string(),
+                None => return String::new(),
+            };
+            if is_external(&href) {
+                return tag.to_string();
+            }
+            let rel = href.trim_start_matches("./").replace('\\', "/");
+            let css_path = html_dir.join(relative_path(&rel));
+            match fs::read_to_string(&css_path) {
+                Ok(css) => {
+                    let css_dir = css_path.parent().unwrap_or(html_dir);
+                    format!(
+                        "<style>\n{}\n</style>",
+                        inline_css_urls(&css, root, css_dir)
+                    )
+                }
+                Err(_) => tag.to_string(),
+            }
+        })
+        .to_string();
+
+    let img_re = Regex::new(r#"(?is)<img\b[^>]*>"#).unwrap();
+    let src_re = Regex::new(r#"(?i)(\bsrc\s*=\s*["'])([^"']+)(["'])"#).unwrap();
+    img_re
+        .replace_all(&html, |caps: &regex::Captures| {
+            let tag = &caps[0];
+            let m = match src_re.captures(tag) {
+                Some(m) => m,
+                None => return tag.to_string(),
+            };
+            let src = m[2].trim();
+            if is_external(src) {
+                return tag.to_string();
+            }
+            let rel = src.trim_start_matches("./");
+            let uri = data_uri(root, html_dir, rel);
+            src_re
+                .replace(tag, |c: &regex::Captures| {
+                    format!("{}{}{}", &c[1], uri, &c[3])
+                })
+                .to_string()
+        })
+        .to_string()
+}
+
 #[tauri::command]
 fn preview_html(name: String, state: State<AppState>) -> Result<String, String> {
     let r = root(&state)?;
     let p = safe(&r, &name)?;
     let mut h = fs::read_to_string(&p).map_err(|e| e.to_string())?;
     h = inject_ids(&clean_ids(&h));
-    let base = format!(
-        "<base href=\"file:///{}\">",
-        r.to_string_lossy().replace('\\', "/")
-    );
+    let html_dir = p.parent().unwrap_or(&r);
+    h = inline_assets(&h, &r, html_dir);
     let script = include_str!("../frontend/inspector.js");
-    Ok(h.replace("<head>", &format!("<head>{}", base))
-        .replace("</body>", &format!("<script>{}</script></body>", script)))
+    Ok(h.replace("</body>", &format!("<script>{}</script></body>", script)))
 }
 #[tauri::command]
 fn update_text_cmd(body: TextUpdate, state: State<AppState>) -> Result<(), String> {
